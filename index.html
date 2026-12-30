@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Service-Health Monitoring Dashboard — Interactive Demo | Mohammad Lawal</title>
+<meta name="description" content="Interactive demo: a service-health ops dashboard with live simulated telemetry, pure-JS SVG sparklines, status filters, searchable event log, alert acknowledgement and CSV export.">
+<link rel="stylesheet" href="styles.css">
+<style>
+  .dash-head { padding: 28px 0 6px; }
+  .dash-head h1 { font-size: clamp(1.6rem, 5vw, 2.2rem); margin-bottom: 6px; }
+  .dash-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+  .live-pill { display: inline-flex; align-items: center; gap: 8px; font-size: 0.8rem; font-weight: 700; color: var(--accent); }
+  .live-pill .dot { animation: pulse 1.8s ease-in-out infinite; }
+  .live-pill.paused { color: var(--warning); }
+  .live-pill.paused .dot { background: var(--warning); box-shadow: 0 0 0 4px rgba(251,191,36,.2); animation: none; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+  .alert-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    background: var(--danger-soft);
+    border-radius: var(--radius-sm);
+    padding: 12px 16px;
+    margin-top: 16px;
+    font-size: 0.9rem;
+  }
+  .alert-banner.ok { border-color: rgba(52,211,153,.35); background: var(--accent-soft); color: #c9f7e4; }
+  .alert-banner strong { color: #fff; }
+
+  .kpi-dash {
+    display: grid; gap: 14px; grid-template-columns: repeat(2, 1fr); margin-top: 18px;
+  }
+  @media (min-width: 900px) { .kpi-dash { grid-template-columns: repeat(4, 1fr); } }
+  .kpi-card {
+    background: linear-gradient(180deg, var(--surface-2), var(--surface));
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    min-width: 0;
+  }
+  .kpi-card .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .kpi-card .metric-label { font-size: 0.74rem; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 700; }
+  .kpi-card .metric-value { font-size: 1.75rem; font-weight: 800; line-height: 1.2; margin-top: 4px; }
+  .kpi-card .metric-delta { font-size: 0.76rem; color: var(--muted); }
+  .spark-wrap { margin-top: 10px; }
+  .sparkline { display: block; width: 100%; height: 46px; overflow: visible; }
+
+  .panel-card { margin-top: 18px; }
+  .services-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+
+  .status-badge { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; font-size: 0.8rem; }
+  .status-Healthy { color: var(--accent); }
+  .status-Degraded { color: var(--warning); }
+  .status-Down { color: var(--danger); }
+  .status-Healthy .sdot { background: var(--accent); }
+  .status-Degraded .sdot { background: var(--warning); }
+  .status-Down .sdot { background: var(--danger); }
+  .sdot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+
+  .sev-badge { font-size: 0.7rem; padding: 3px 8px; }
+  .evt-acked { opacity: 0.55; }
+  .evt-msg { max-width: 300px; }
+  .search-box { min-width: 220px; flex: 1; max-width: 320px; }
+  .search-box input { padding: 9px 13px; font-size: 0.88rem; }
+  .empty-state { padding: 22px 16px; text-align: center; color: var(--muted); font-size: 0.88rem; }
+  .toast {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+    background: var(--surface-2); border: 1px solid rgba(52,211,153,.5); color: var(--text);
+    padding: 10px 18px; border-radius: 999px; font-size: 0.85rem; font-weight: 600;
+    box-shadow: var(--shadow); z-index: 120; opacity: 0; pointer-events: none; transition: opacity .2s ease;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div class="demo-bar">
+  <div class="container inner">
+    <a class="back" href="https://abba52.github.io/">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M15 18 9 12l6-6"/></svg>
+      Mohammad Lawal · Portfolio
+    </a>
+    <div class="meta">
+      <span class="badge badge-blue">Interactive Demo</span>
+      <span class="badge badge-amber">Simulated Telemetry</span>
+    </div>
+  </div>
+</div>
+
+<main class="container">
+
+  <section class="dash-head">
+    <div class="spread">
+      <div>
+        <span class="eyebrow">Demo 3 · Internal tool / ops dashboard MVP</span>
+        <h1>NimbusOps — Service Health</h1>
+        <p class="muted" style="margin:0;">A simulated operations dashboard: live metrics, status filters, a searchable event log, alert acknowledgement and CSV export — all in plain HTML/CSS/JS.</p>
+      </div>
+      <div class="dash-controls">
+        <span class="live-pill" id="livePill"><span class="dot"></span> <span id="liveLabel">Live</span></span>
+        <button class="btn btn-ghost btn-sm" type="button" id="pauseBtn">Pause live data</button>
+        <button class="btn btn-primary btn-sm" type="button" id="exportBtn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+          Export CSV
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Alert banner -->
+  <div class="alert-banner hidden" id="alertBanner" role="status">
+    <div id="alertBannerText"></div>
+    <button class="btn btn-soft btn-sm" type="button" id="ackLatestBtn">Acknowledge latest alert</button>
+  </div>
+
+  <!-- KPI CARDS with SVG sparklines -->
+  <section class="kpi-dash" aria-label="Live metrics">
+    <div class="kpi-card">
+      <div class="top"><span class="metric-label">Avg CPU</span><span class="sdot" id="cpuDot"></span></div>
+      <div class="metric-value" id="cpuValue">—</div>
+      <div class="metric-delta" id="cpuDelta">vs 1 min ago</div>
+      <div class="spark-wrap"><svg class="sparkline" id="cpuSpark" viewBox="0 0 200 46" preserveAspectRatio="none" role="img" aria-label="CPU sparkline"></svg></div>
+    </div>
+    <div class="kpi-card">
+      <div class="top"><span class="metric-label">Memory</span><span class="sdot" id="memDot"></span></div>
+      <div class="metric-value" id="memValue">—</div>
+      <div class="metric-delta" id="memDelta">vs 1 min ago</div>
+      <div class="spark-wrap"><svg class="sparkline" id="memSpark" viewBox="0 0 200 46" preserveAspectRatio="none" role="img" aria-label="Memory sparkline"></svg></div>
+    </div>
+    <div class="kpi-card">
+      <div class="top"><span class="metric-label">Avg Latency</span><span class="sdot" id="latDot"></span></div>
+      <div class="metric-value" id="latValue">—</div>
+      <div class="metric-delta" id="latDelta">vs 1 min ago</div>
+      <div class="spark-wrap"><svg class="sparkline" id="latSpark" viewBox="0 0 200 46" preserveAspectRatio="none" role="img" aria-label="Latency sparkline"></svg></div>
+    </div>
+    <div class="kpi-card">
+      <div class="top"><span class="metric-label">Error Rate</span><span class="sdot" id="errDot"></span></div>
+      <div class="metric-value" id="errValue">—</div>
+      <div class="metric-delta" id="errDelta">vs 1 min ago</div>
+      <div class="spark-wrap"><svg class="sparkline" id="errSpark" viewBox="0 0 200 46" preserveAspectRatio="none" role="img" aria-label="Error rate sparkline"></svg></div>
+    </div>
+  </section>
+
+  <!-- SERVICES TABLE -->
+  <section class="card panel-card" aria-labelledby="services-title">
+    <div class="services-toolbar">
+      <div>
+        <h2 id="services-title" style="margin:0 0 4px;font-size:1.1rem;">Services</h2>
+        <p class="small muted" style="margin:0;">Simulated telemetry — refreshed automatically.</p>
+      </div>
+      <div class="pill-row" id="filterPills" role="group" aria-label="Filter services by status">
+        <button class="pill active" type="button" data-filter="All">All <span id="cAll">0</span></button>
+        <button class="pill" type="button" data-filter="Healthy">Healthy <span id="cHealthy">0</span></button>
+        <button class="pill" type="button" data-filter="Degraded">Degraded <span id="cDegraded">0</span></button>
+        <button class="pill" type="button" data-filter="Down">Down <span id="cDown">0</span></button>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Service</th>
+            <th>Status</th>
+            <th>CPU</th>
+            <th>Latency</th>
+            <th>Error rate</th>
+            <th>Uptime (30d)</th>
+            <th>Last check</th>
+          </tr>
+        </thead>
+        <tbody id="servicesBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- EVENT LOG -->
+  <section class="card panel-card" aria-labelledby="events-title" style="margin-bottom:34px;">
+    <div class="services-toolbar">
+      <div>
+        <h2 id="events-title" style="margin:0 0 4px;font-size:1.1rem;">Event log</h2>
+        <p class="small muted" style="margin:0;">Search and acknowledge alerts. <span id="unackedCount"></span></p>
+      </div>
+      <div class="search-box">
+        <label class="sr-only" for="logSearch">Search event log</label>
+        <input type="search" id="logSearch" placeholder="Search events (service, message…)">
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Severity</th>
+            <th>Service</th>
+            <th>Event</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="eventsBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <p class="small muted" style="margin:0 0 28px;">
+    <a href="https://abba52.github.io/#demos">← All demos</a> · <a href="https://abba52.github.io/">Portfolio home</a>
+  </p>
+</main>
+
+<footer class="site-footer">
+  <div class="container inner">
+    <span>Mohammad Lawal · Interactive Demo — Service-Health Monitoring Dashboard</span>
+    <span>Simulated telemetry · no external libraries</span>
+  </div>
+</footer>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  function $(id) { return document.getElementById(id); }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function rnd(min, max) { return Math.random() * (max - min) + min; }
+  function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+
+  // ---------- Service model ----------
+  var SERVICE_DEFS = [
+    { name: 'API Gateway',      baseCpu: 42, baseLat: 120, baseErr: 0.4, uptime: 99.98 },
+    { name: 'Auth Service',     baseCpu: 36, baseLat: 95,  baseErr: 0.2, uptime: 99.99 },
+    { name: 'Payments',         baseCpu: 54, baseLat: 210, baseErr: 0.8, uptime: 99.95 },
+    { name: 'Search',           baseCpu: 48, baseLat: 180, baseErr: 0.5, uptime: 99.92 },
+    { name: 'Notifications',    baseCpu: 29, baseLat: 140, baseErr: 0.3, uptime: 99.97 },
+    { name: 'Database',         baseCpu: 61, baseLat: 25,  baseErr: 0.1, uptime: 99.99 },
+    { name: 'Background Jobs',  baseCpu: 44, baseLat: 300, baseErr: 1.1, uptime: 99.90 }
+  ];
+
+  var services = SERVICE_DEFS.map(function (d) {
+    return {
+      name: d.name, baseCpu: d.baseCpu, baseLat: d.baseLat, baseErr: d.baseErr,
+      uptime: d.uptime,
+      cpu: d.baseCpu, latency: d.baseLat, err: d.baseErr,
+      status: 'Healthy',
+      incident: null
+    };
+  });
+
+  // Seed a degraded and a down service so the dashboard shows real variety at start
+  services[3].incident = { type: 'degraded', ticksLeft: 6 };
+  services[3].status = 'Degraded';
+  services[3].cpu = 88; services[3].latency = 520; services[3].err = 5.1;
+
+  services[6].incident = { type: 'down', ticksLeft: 4 };
+  services[6].status = 'Down';
+  services[6].cpu = 12; services[6].latency = 920; services[6].err = 14.8;
+
+  function computeStatus(svc) {
+    if (svc.incident && svc.incident.type === 'down') return 'Down';
+    if (svc.incident && svc.incident.type === 'degraded') return 'Degraded';
+    if (svc.cpu >= 85 || svc.latency >= 480 || svc.err >= 4) return 'Degraded';
+    return 'Healthy';
+  }
+
+  // ---------- Historic sparkline data ----------
+  var HISTORY_LEN = 40;
+  var history = { cpu: [], mem: [], lat: [], err: [] };
+
+  function seedHistory(arr, base, spread) {
+    var v = base;
+    for (var i = 0; i < HISTORY_LEN; i++) {
+      v = clamp(v + rnd(-spread, spread), 0, 1000);
+      arr.push(v);
+    }
+  }
+  seedHistory(history.cpu, 45, 4);
+  seedHistory(history.mem, 62, 1.5);
+  seedHistory(history.lat, 170, 14);
+  seedHistory(history.err, 1.3, 0.25);
+
+  var memory = 62;
+
+  // ---------- Events ----------
+  var events = [];
+  var eventSeq = 1;
+  var now = Date.now();
+
+  function addEvent(severity, serviceName, message, ts, acked) {
+    events.push({
+      id: 'ev_' + (eventSeq++),
+      ts: ts || Date.now(),
+      severity: severity,
+      service: serviceName,
+      message: message,
+      acked: !!acked
+    });
+    if (events.length > 80) events = events.slice(events.length - 80);
+  }
+
+  // Seed some history
+  addEvent('info', 'API Gateway', 'Deployment v2.14.0 completed — all health checks passed', now - 42 * 60000, true);
+  addEvent('warning', 'Search', 'Latency above 400 ms for 2 minutes — investigating', now - 16 * 60000, true);
+  addEvent('warning', 'Search', 'Service marked Degraded — latency 520 ms, CPU 88%', now - 6 * 60000, false);
+  addEvent('critical', 'Background Jobs', 'Heartbeat missed 3 times — service marked Down', now - 3 * 60000, false);
+  addEvent('info', 'Payments', 'Daily backup verified', now - 2 * 60000, true);
+
+  // ---------- State ----------
+  var state = { filter: 'All', search: '', paused: false };
+
+  // ---------- Sparkline rendering ----------
+  function renderSparkline(svgEl, values, color) {
+    var w = 200, h = 46, pad = 2;
+    var min = Math.min.apply(null, values);
+    var max = Math.max.apply(null, values);
+    if (max - min < 0.0001) { max = min + 1; }
+    var n = values.length;
+    var pts = [];
+    for (var i = 0; i < n; i++) {
+      var x = n === 1 ? w / 2 : (i / (n - 1)) * w;
+      var y = h - pad - ((values[i] - min) / (max - min)) * (h - pad * 2);
+      pts.push(x.toFixed(1) + ',' + y.toFixed(1));
+    }
+    var line = pts.join(' ');
+    var area = '0,' + h + ' ' + line + ' ' + w + ',' + h;
+    svgEl.innerHTML =
+      '<polygon points="' + area + '" fill="' + color + '" fill-opacity="0.10"></polygon>' +
+      '<polyline points="' + line + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>' +
+      '<circle cx="' + (n === 1 ? w / 2 : w) + '" cy="' + (h - pad - ((values[n - 1] - min) / (max - min)) * (h - pad * 2)).toFixed(1) + '" r="3" fill="' + color + '"></circle>';
+  }
+
+  function levelColor(level) {
+    if (level === 'crit') return '#f87171';
+    if (level === 'warn') return '#fbbf24';
+    return '#34d399';
+  }
+
+  function cpuLevel(v) { return v >= 85 ? 'crit' : (v >= 70 ? 'warn' : 'ok'); }
+  function memLevel(v) { return v >= 88 ? 'crit' : (v >= 75 ? 'warn' : 'ok'); }
+  function latLevel(v) { return v >= 500 ? 'crit' : (v >= 300 ? 'warn' : 'ok'); }
+  function errLevel(v) { return v >= 6 ? 'crit' : (v >= 2 ? 'warn' : 'ok'); }
+
+  function setDot(dotEl, level) {
+    dotEl.className = 'sdot';
+    if (level === 'crit') dotEl.style.background = '#f87171';
+    else if (level === 'warn') dotEl.style.background = '#fbbf24';
+    else dotEl.style.background = '#34d399';
+  }
+
+  function fmtDelta(cur, prev, suffix) {
+    var d = cur - prev;
+    var sign = d > 0 ? '+' : (d < 0 ? '−' : '');
+    return sign + Math.abs(d).toFixed(1) + suffix + ' vs 1 min ago';
+  }
+
+  function renderKpis() {
+    var avgCpu = 0, avgLat = 0, avgErr = 0;
+    services.forEach(function (s) { avgCpu += s.cpu; avgLat += s.latency; avgErr += s.err; });
+    avgCpu /= services.length; avgLat /= services.length; avgErr /= services.length;
+
+    history.cpu.push(avgCpu); history.mem.push(memory); history.lat.push(avgLat); history.err.push(avgErr);
+    Object.keys(history).forEach(function (k) {
+      if (history[k].length > HISTORY_LEN) history[k].shift();
+    });
+
+    $('cpuValue').textContent = avgCpu.toFixed(1) + '%';
+    $('memValue').textContent = memory.toFixed(1) + '%';
+    $('latValue').textContent = Math.round(avgLat) + ' ms';
+    $('errValue').textContent = avgErr.toFixed(2) + '%';
+
+    var back = Math.min(30, history.cpu.length - 1);
+    $('cpuDelta').textContent = fmtDelta(avgCpu, history.cpu[history.cpu.length - 1 - back], '%');
+    $('memDelta').textContent = fmtDelta(memory, history.mem[history.mem.length - 1 - back], '%');
+    $('latDelta').textContent = fmtDelta(avgLat, history.lat[history.lat.length - 1 - back], ' ms');
+    $('errDelta').textContent = fmtDelta(avgErr, history.err[history.err.length - 1 - back], '%');
+
+    $('cpuValue').style.color = levelColor(cpuLevel(avgCpu));
+    $('memValue').style.color = levelColor(memLevel(memory));
+    $('latValue').style.color = levelColor(latLevel(avgLat));
+    $('errValue').style.color = levelColor(errLevel(avgErr));
+
+    setDot($('cpuDot'), cpuLevel(avgCpu));
+    setDot($('memDot'), memLevel(memory));
+    setDot($('latDot'), latLevel(avgLat));
+    setDot($('errDot'), errLevel(avgErr));
+
+    renderSparkline($('cpuSpark'), history.cpu, levelColor(cpuLevel(avgCpu)));
+    renderSparkline($('memSpark'), history.mem, levelColor(memLevel(memory)));
+    renderSparkline($('latSpark'), history.lat, levelColor(latLevel(avgLat)));
+    renderSparkline($('errSpark'), history.err, levelColor(errLevel(avgErr)));
+  }
+
+  // ---------- Services ----------
+  function renderServices() {
+    var counts = { All: services.length, Healthy: 0, Degraded: 0, Down: 0 };
+    services.forEach(function (s) { counts[s.status]++; });
+    $('cAll').textContent = '· ' + counts.All;
+    $('cHealthy').textContent = '· ' + counts.Healthy;
+    $('cDegraded').textContent = '· ' + counts.Degraded;
+    $('cDown').textContent = '· ' + counts.Down;
+
+    var visible = services.filter(function (s) {
+      return state.filter === 'All' || s.status === state.filter;
+    });
+
+    if (!visible.length) {
+      $('servicesBody').innerHTML = '<tr><td colspan="7"><div class="empty-state">No services match this filter.</div></td></tr>';
+      return;
+    }
+
+    var t = new Date();
+    var stamp = t.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+
+    $('servicesBody').innerHTML = visible.map(function (s) {
+      return '<tr>' +
+        '<td style="font-weight:700;">' + escapeHtml(s.name) + '</td>' +
+        '<td><span class="status-badge status-' + s.status + '"><span class="sdot"></span>' + s.status + '</span></td>' +
+        '<td class="mono">' + s.cpu.toFixed(0) + '%</td>' +
+        '<td class="mono">' + Math.round(s.latency) + ' ms</td>' +
+        '<td class="mono">' + s.err.toFixed(1) + '%</td>' +
+        '<td class="mono">' + s.uptime.toFixed(2) + '%</td>' +
+        '<td class="mono muted">' + stamp + '</td>' +
+        '</tr>';
+    }).join('');
+  }
+
+  // ---------- Events / alerts ----------
+  function unackedAlerts() {
+    return events.filter(function (e) { return e.severity !== 'info' && !e.acked; });
+  }
+
+  function renderBanner() {
+    var open = unackedAlerts();
+    var banner = $('alertBanner');
+    if (!open.length) {
+      banner.className = 'alert-banner ok';
+      banner.innerHTML = '<div>✓ No unacknowledged alerts — all clear.</div>';
+      return;
+    }
+    banner.className = 'alert-banner';
+    var latestByService = {};
+    open.forEach(function (e) { latestByService[e.service] = e.severity; });
+    var parts = Object.keys(latestByService).map(function (svc) {
+      return svc + ' (' + (latestByService[svc] === 'critical' ? 'Down' : 'Degraded') + ')';
+    });
+    banner.innerHTML =
+      '<div><strong>⚠ ' + open.length + ' unacknowledged alert' + (open.length > 1 ? 's' : '') + '</strong> — ' +
+      escapeHtml(parts.join(', ')) + '</div>' +
+      '<button class="btn btn-soft btn-sm" type="button" id="ackLatestBtn">Acknowledge latest alert</button>';
+  }
+
+  function renderEvents() {
+    $('unackedCount').textContent = 'Unacknowledged alerts: ' + unackedAlerts().length + '.';
+
+    var q = state.search.trim().toLowerCase();
+    var list = events.slice().sort(function (a, b) { return b.ts - a.ts; }).filter(function (e) {
+      if (!q) return true;
+      return (e.service + ' ' + e.message + ' ' + e.severity).toLowerCase().indexOf(q) !== -1;
+    });
+
+    if (!list.length) {
+      $('eventsBody').innerHTML = '<tr><td colspan="5"><div class="empty-state">' +
+        (q ? 'No events match “' + escapeHtml(state.search) + '”.' : 'No events yet.') + '</div></td></tr>';
+      return;
+    }
+
+    $('eventsBody').innerHTML = list.map(function (e) {
+      var dim = e.acked ? ' class="evt-acked"' : '';
+      var badgeCls = e.severity === 'critical' ? 'badge-red' : (e.severity === 'warning' ? 'badge-amber' : 'badge-blue');
+      var time = new Date(e.ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+      var actionCell;
+      if (e.severity === 'info') {
+        actionCell = '<span class="muted small">—</span>';
+      } else if (e.acked) {
+        actionCell = '<span class="badge badge-green">Acknowledged ✓</span>';
+      } else {
+        actionCell = '<button class="btn btn-soft btn-sm" type="button" data-ack="' + e.id + '">Acknowledge</button>';
+      }
+      return '<tr' + dim + '>' +
+        '<td class="mono nowrap">' + time + '</td>' +
+        '<td><span class="badge ' + badgeCls + ' sev-badge">' + e.severity.toUpperCase() + '</span></td>' +
+        '<td class="nowrap">' + escapeHtml(e.service) + '</td>' +
+        '<td class="evt-msg">' + escapeHtml(e.message) + '</td>' +
+        '<td class="nowrap">' + actionCell + '</td>' +
+        '</tr>';
+    }).join('');
+  }
+
+  function ackEvent(id) {
+    for (var i = 0; i < events.length; i++) {
+      if (events[i].id === id && !events[i].acked) {
+        events[i].acked = true;
+        renderEvents();
+        renderBanner();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function ackLatest() {
+    var open = unackedAlerts().sort(function (a, b) { return b.ts - a.ts; });
+    if (open.length) {
+      ackEvent(open[0].id);
+    }
+  }
+
+  // Delegated acknowledge buttons in events table
+  $('eventsBody').addEventListener('click', function (ev) {
+    var btn = ev.target.closest ? ev.target.closest('[data-ack]') : null;
+    if (btn) ackEvent(btn.getAttribute('data-ack'));
+  });
+
+  // Delegated banner acknowledge (banner is re-rendered)
+  $('alertBanner').addEventListener('click', function (ev) {
+    var btn = ev.target.closest ? ev.target.closest('#ackLatestBtn') : null;
+    if (btn) ackLatest();
+  });
+
+  // Filters
+  $('filterPills').addEventListener('click', function (ev) {
+    var btn = ev.target.closest ? ev.target.closest('button[data-filter]') : null;
+    if (!btn) return;
+    state.filter = btn.getAttribute('data-filter');
+    var all = $('filterPills').querySelectorAll('button[data-filter]');
+    for (var i = 0; i < all.length; i++) all[i].classList.toggle('active', all[i] === btn);
+    renderServices();
+  });
+
+  // Search
+  $('logSearch').addEventListener('input', function () {
+    state.search = this.value;
+    renderEvents();
+  });
+
+  // ---------- Simulation tick ----------
+  var STATUS_LABEL = { Healthy: 'Healthy', Degraded: 'Degraded', Down: 'Down' };
+
+  function tick() {
+    // advance incidents and drift metrics
+    services.forEach(function (s) {
+      if (s.incident) {
+        s.incident.ticksLeft--;
+        if (s.incident.ticksLeft <= 0) {
+          s.incident = null;
+        }
+      } else {
+        // small chance of a new incident
+        var r = Math.random();
+        if (r < 0.014) {
+          s.incident = { type: 'degraded', ticksLeft: Math.floor(rnd(3, 7)) };
+        } else if (r < 0.019) {
+          s.incident = { type: 'down', ticksLeft: Math.floor(rnd(2, 5)) };
+        }
+      }
+
+      if (s.incident && s.incident.type === 'degraded') {
+        s.cpu = clamp(86 + rnd(-5, 8), 0, 99);
+        s.latency = clamp(520 + rnd(-60, 120), 100, 1200);
+        s.err = clamp(4.5 + rnd(-0.8, 2.2), 0, 30);
+      } else if (s.incident && s.incident.type === 'down') {
+        s.cpu = clamp(rnd(4, 16), 0, 99);
+        s.latency = clamp(900 + rnd(-100, 250), 400, 2000);
+        s.err = clamp(14 + rnd(-2, 6), 5, 40);
+      } else {
+        // drift back toward healthy baseline
+        s.cpu = clamp(s.cpu + (s.baseCpu - s.cpu) * 0.25 + rnd(-4, 4), 5, 99);
+        s.latency = clamp(s.latency + (s.baseLat - s.latency) * 0.25 + rnd(-18, 18), 10, 1000);
+        s.err = clamp(s.err + (s.baseErr - s.err) * 0.25 + rnd(-0.25, 0.25), 0, 20);
+      }
+
+      var nextStatus = computeStatus(s);
+      if (nextStatus !== s.status) {
+        if (nextStatus === 'Down') {
+          addEvent('critical', s.name, 'Service marked Down — error rate ' + s.err.toFixed(1) + '%, heartbeat missed', Date.now(), false);
+        } else if (nextStatus === 'Degraded') {
+          addEvent('warning', s.name, 'Service marked Degraded — CPU ' + s.cpu.toFixed(0) + '%, latency ' + Math.round(s.latency) + ' ms', Date.now(), false);
+        } else {
+          addEvent('info', s.name, 'Recovered — service is Healthy again', Date.now(), true);
+        }
+        s.status = nextStatus;
+      }
+    });
+
+    // memory: slow random walk, rises slightly when services are down
+    var downCount = services.filter(function (s) { return s.status === 'Down'; }).length;
+    memory = clamp(memory + rnd(-1.2, 1.2) + (downCount ? 0.8 : -0.15), 40, 96);
+
+    renderAll();
+  }
+
+  function renderAll() {
+    renderKpis();
+    renderServices();
+    renderEvents();
+    renderBanner();
+  }
+
+  // ---------- Pause / resume ----------
+  var timer = null;
+
+  function startTimer() {
+    if (timer) return;
+    timer = setInterval(tick, 2000);
+  }
+  function stopTimer() {
+    if (timer) { clearInterval(timer); timer = null; }
+  }
+
+  $('pauseBtn').addEventListener('click', function () {
+    state.paused = !state.paused;
+    if (state.paused) {
+      stopTimer();
+      $('pauseBtn').textContent = 'Resume live data';
+      $('livePill').classList.add('paused');
+      $('liveLabel').textContent = 'Paused';
+    } else {
+      startTimer();
+      $('pauseBtn').textContent = 'Pause live data';
+      $('livePill').classList.remove('paused');
+      $('liveLabel').textContent = 'Live';
+    }
+  });
+
+  // ---------- CSV export ----------
+  function csvCell(v) {
+    var s = String(v == null ? '' : v);
+    if (/[",\n\r]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  function exportCsv() {
+    var rows = [['Timestamp (ISO)', 'Severity', 'Service', 'Event', 'Acknowledged']];
+    events.slice().sort(function (a, b) { return b.ts - a.ts; }).forEach(function (e) {
+      rows.push([
+        new Date(e.ts).toISOString(),
+        e.severity.toUpperCase(),
+        e.service,
+        e.message,
+        e.acked ? 'Yes' : 'No'
+      ]);
+    });
+    var csv = '\uFEFF' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n') + '\r\n';
+
+    var d = new Date();
+    var stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') +
+      '-' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
+    var filename = 'nimbusops-event-log-' + stamp + '.csv';
+
+    try {
+      var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+      showToast('Exported ' + (rows.length - 1) + ' events to ' + filename);
+    } catch (err) {
+      showToast('CSV export is not supported in this browser.');
+    }
+  }
+
+  $('exportBtn').addEventListener('click', exportCsv);
+
+  var toastTimer = null;
+  function showToast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2400);
+  }
+
+  // ---------- Init ----------
+  renderAll();
+  startTimer();
+})();
+</script>
+</body>
+</html>
